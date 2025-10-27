@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EasyQueue</title>
+<style>
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background-color: #1c1c1c;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  .toolbar {
+    background-color: #2c2c2c;
+    padding: 15px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+  }
+
+  .toolbar h1 { margin: 0; font-size: 1.5rem; color: #fff; }
+
+  .toolbar button, .toolbar input[type=file] {
+    background-color: #444;
+    border: none;
+    color: #fff;
+    padding: 8px 15px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: bold;
+  }
+
+  .toolbar button:hover, .toolbar input[type=file]:hover { background-color: #555; }
+
+  .soundboard {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 20px;
+    padding: 20px;
+    overflow-y: auto;
+  }
+
+  .sound-button {
+    background-color: #333;
+    border: none;
+    border-radius: 8px;
+    padding: 0;
+    position: relative;
+    cursor: pointer;
+    text-transform: uppercase;
+    font-weight: bold;
+    font-size: 1rem;
+    box-shadow: 0 3px 5px rgba(0,0,0,0.5);
+    aspect-ratio: 1/1;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+  }
+
+  .sound-button:hover { background-color: #444; }
+
+  .progress {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    background-color: rgba(255,255,255,0.2);
+    width: 0%;
+    pointer-events: none;
+  }
+
+  .modal {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background-color: rgba(0,0,0,0.7);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    display: none;
+  }
+
+  .modal-content {
+    background-color: #2c2c2c;
+    padding: 20px;
+    border-radius: 8px;
+    min-width: 300px;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .modal-content input[type=color], 
+  .modal-content input[type=text] {
+    padding: 5px;
+    font-size: 1rem;
+  }
+
+  .modal-content button {
+    padding: 8px;
+    font-weight: bold;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    background-color: #444;
+    color: #fff;
+  }
+
+  .modal-content button:hover { background-color: #555; }
+
+  *:focus { outline: none !important; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <h1>EasyQueue</h1>
+  <div>
+    <input type="file" id="fileInput" multiple accept="audio/*">
+    <button onclick="stopAll()">Stop All</button>
+    <button id="modeBtn">Performance Mode</button>
+    <button id="saveBtn">Save Board</button>
+    <input type="file" id="loadInput" style="display:none">
+    <button id="loadBtn">Load Board</button>
+  </div>
+</div>
+
+<div class="soundboard" id="soundboard"></div>
+
+<!-- Edit Modal -->
+<div class="modal" id="editModal">
+  <div class="modal-content">
+    <h3>Edit Button</h3>
+    <label>Button Name:</label>
+    <input type="text" id="nameInput">
+    <label>Keyboard Shortcut:</label>
+    <input type="text" id="shortcutInput" placeholder="Press a key">
+    <label>Button Color:</label>
+    <input type="color" id="colorInput">
+    <div style="display:flex;justify-content:flex-end;gap:10px;">
+      <button id="saveEdit">Save</button>
+      <button id="cancelEdit">Cancel</button>
+      <button id="deleteBtn" style="background-color:#d33;">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- SCRIPT 1: Audio & Progress -->
+<script>
+const soundboard = document.getElementById('soundboard');
+const activeAudio = new Map();
+let editMode = false;
+let performanceMode = true;
+let editingButton = null;
+const activeKeys = new Set();
+
+function rgbToHex(rgb){
+  if(!rgb) return '#333';
+  const result = rgb.match(/d+/g);
+  if(!result) return '#333';
+  return "#" + result.map(x => (+x).toString(16).padStart(2,'0')).join('');
+}
+
+function playAudio(id){
+  const {audio, button} = activeAudio.get(id);
+  const progressDiv = button.querySelector('.progress');
+  audio.currentTime = 0;
+  audio.play();
+  if(activeAudio.get(id).progressInterval) clearInterval(activeAudio.get(id).progressInterval);
+  const interval = setInterval(()=>{
+    if(audio.paused || audio.ended){
+      progressDiv.style.width = "0%";
+      clearInterval(interval);
+    } else {
+      progressDiv.style.width = (audio.currentTime/audio.duration)*100 + "%";
+    }
+  },50);
+  activeAudio.set(id,{...activeAudio.get(id), progressInterval: interval});
+}
+
+function stopAudio(id){
+  const {audio, button} = activeAudio.get(id);
+  const progressDiv = button.querySelector('.progress');
+  audio.pause();
+  audio.currentTime = 0;
+  if(activeAudio.get(id).progressInterval) clearInterval(activeAudio.get(id).progressInterval);
+  progressDiv.style.width="0%";
+  activeAudio.set(id,{...activeAudio.get(id), progressInterval: null});
+}
+
+function stopAll(){
+  activeAudio.forEach(({audio, button, progressInterval})=>{
+    audio.pause();
+    audio.currentTime=0;
+    if(progressInterval) clearInterval(progressInterval);
+    button.querySelector('.progress').style.width="0%";
+  });
+}
+</script>
+
+<!-- SCRIPT 2: File Upload & Edit Modal -->
+<script>
+const fileInput = document.getElementById('fileInput');
+
+function createButtonFromFile(file){
+  const id = file.name.replace(/s+/g,'_') + '_' + Date.now();
+  const audio = document.createElement('audio');
+  audio.src = URL.createObjectURL(file);
+  audio.id = id;
+  document.body.appendChild(audio);
+
+  const button = document.createElement('button');
+  button.className='sound-button';
+  button.id=id;
+  button.style.position = 'relative';
+
+  const labelSpan = document.createElement('span');
+  labelSpan.className='label';
+  labelSpan.textContent=file.name.replace(/.[^/.]+$/,"");
+  button.appendChild(labelSpan);
+
+  const keyDiv = document.createElement('div');
+  keyDiv.className = 'key-indicator';
+  Object.assign(keyDiv.style, {
+    position: 'absolute', top: '4px', left: '4px',
+    fontSize: '0.7rem', fontWeight: 'bold', pointerEvents: 'none'
+  });
+  button.appendChild(keyDiv);
+
+  const progressDiv = document.createElement('div');
+  progressDiv.className='progress';
+  button.appendChild(progressDiv);
+
+  activeAudio.set(id,{audio, progressInterval:null, key:null, name:file.name.replace(/.[^/.]+$/,""), button, keyDiv});
+
+  button.addEventListener('contextmenu', e=>{
+    if(editMode){ e.preventDefault(); openEditModal(button,id); }
+  });
+
+  button.addEventListener('click', e=>{
+    if(!editMode) playAudio(id);
+  });
+
+  soundboard.appendChild(button);
+  enableDragAndDrop();
+}
+
+fileInput.addEventListener('change', e=>{
+  for(let f of e.target.files) createButtonFromFile(f);
+});
+
+function openEditModal(button, id) {
+  editingButton = { button, id };
+  const data = activeAudio.get(id);
+
+  const nameInput = document.getElementById('nameInput');
+  const shortcutInput = document.getElementById('shortcutInput');
+  const colorInput = document.getElementById('colorInput');
+
+  nameInput.value = data.name || '';
+  shortcutInput.value = data.key || '';
+
+  // get computed color if inline style isn't set
+  const styleColor = button.style.backgroundColor ||
+                     getComputedStyle(button).backgroundColor ||
+                     '#333';
+  colorInput.value = rgbToHex(styleColor);
+
+  document.getElementById('editModal').style.display = 'flex';
+}
+
+document.getElementById('shortcutInput').addEventListener('keydown',e=>{
+  e.preventDefault();
+  document.getElementById('shortcutInput').value=e.key;
+});
+
+document.getElementById('saveEdit').addEventListener('click',()=>{
+  if(!editingButton) return;
+  const {id, button} = editingButton;
+  const name = document.getElementById('nameInput').value;
+  const key = document.getElementById('shortcutInput').value;
+  const color = document.getElementById('colorInput').value;
+
+  const data = activeAudio.get(id);
+  data.name = name;
+  data.key = key;
+  data.button.style.backgroundColor = color;
+  data.button.querySelector('.label').textContent = name;
+  data.keyDiv.textContent = key || '';
+
+  activeAudio.set(id, data);
+  editingButton = null;
+  document.getElementById('editModal').style.display='none';
+});
+
+document.getElementById('cancelEdit').addEventListener('click',()=>{
+  editingButton=null;
+  document.getElementById('editModal').style.display='none';
+});
+
+document.getElementById('deleteBtn').addEventListener('click',()=>{
+  if(!editingButton) return;
+  const {id, button} = editingButton;
+  button.remove();
+  activeAudio.delete(id);
+  editingButton = null;
+  document.getElementById('editModal').style.display='none';
+});
+</script>
+
+<!-- SCRIPT 3: Mode Toggle, Keyboard & Drag-and-Drop -->
+<script>
+const modeBtn = document.getElementById('modeBtn');
+const saveBtn = document.getElementById('saveBtn');
+const loadBtn = document.getElementById('loadBtn');
+const loadInput = document.getElementById('loadInput');
+
+function updateFileInputVisibility(){
+  fileInput.style.display = editMode ? 'inline-block' : 'none';
+  saveBtn.style.display = editMode ? 'inline-block' : 'none';
+  loadBtn.style.display = editMode ? 'inline-block' : 'none';
+}
+
+// Initial state
+performanceMode = true;
+editMode = !performanceMode;
+
+modeBtn.textContent = editMode ? 'Performance Mode' : 'Edit Mode';
+modeBtn.style.backgroundColor = editMode ? '#666' : '#444';
+updateFileInputVisibility();
+
+modeBtn.addEventListener('click', ()=>{
+  performanceMode = !performanceMode;
+  editMode = !performanceMode;
+  stopAll();
+  enableDragAndDrop();
+  updateFileInputVisibility();
+  modeBtn.textContent = editMode ? 'Performance Mode' : 'Edit Mode';
+  modeBtn.style.backgroundColor = editMode ? '#666' : '#444';
+});
+
+document.addEventListener('keydown', e=>{
+  if(!performanceMode) return;
+  if(activeKeys.has(e.key)) return;
+  activeKeys.add(e.key);
+  activeAudio.forEach(({audio,key})=>{
+    if(key && key.toLowerCase()===e.key.toLowerCase()) playAudio(audio.id);
+  });
+});
+document.addEventListener('keyup', e=>{
+  activeKeys.delete(e.key);
+  activeAudio.forEach(({audio,key})=>{
+    if(key && key.toLowerCase()===e.key.toLowerCase()) stopAudio(audio.id);
+  });
+});
+
+function enableDragAndDrop(){
+  const buttons = document.querySelectorAll('.sound-button');
+  buttons.forEach(btn=>{
+    btn.draggable = editMode;
+    btn.addEventListener('dragstart', e=>{
+      e.dataTransfer.setData('text/plain',btn.id);
+      btn.style.opacity='0.5';
+    });
+    btn.addEventListener('dragend', e=>btn.style.opacity='1');
+    btn.addEventListener('dragover', e=>{
+      if(!editMode) return;
+      e.preventDefault();
+    });
+    btn.addEventListener('drop', e=>{
+      if(!editMode) return;
+      e.preventDefault();
+      const draggedId = e.dataTransfer.getData('text/plain');
+      const draggedBtn = document.getElementById(draggedId);
+      const parent = soundboard;
+      const targetIndex = Array.from(parent.children).indexOf(btn);
+      const draggedIndex = Array.from(parent.children).indexOf(draggedBtn);
+      if(draggedIndex<targetIndex) parent.insertBefore(draggedBtn, btn.nextSibling);
+      else parent.insertBefore(draggedBtn, btn);
+    });
+  });
+}
+</script>
+
+<!-- SCRIPT 4: Save & Load Boards -->
+<script>
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+saveBtn.addEventListener('click', async ()=>{
+  const boardData = [];
+  for (const btn of soundboard.children) {
+    const data = activeAudio.get(btn.id);
+    const audioBlob = await fetch(data.audio.src).then(r => r.blob());
+    const base64 = await blobToBase64(audioBlob);
+    boardData.push({
+      name: data.name,
+      color: btn.style.backgroundColor,
+      key: data.key,
+      audioBase64: base64,
+      id: btn.id
+    });
+  }
+  const blob = new Blob([JSON.stringify(boardData,null,2)],{type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download='board.soundboard';
+  a.click();
+});
+
+loadBtn.addEventListener('click',()=> loadInput.click());
+
+loadInput.addEventListener('change', e=>{
+  const file = e.target.files[0];
+  const reader = new FileReader();
+  reader.onload = ev=>{
+    stopAll();
+    const data = JSON.parse(ev.target.result);
+    soundboard.innerHTML='';
+    activeAudio.clear();
+    data.forEach(item=>{
+      const audio = document.createElement('audio');
+      audio.src = item.audioBase64;
+      audio.id = item.id;
+      document.body.appendChild(audio);
+
+      const button = document.createElement('button');
+      button.className='sound-button';
+      button.id=item.id;
+      button.style.backgroundColor=item.color;
+
+      const label = document.createElement('span');
+      label.className='label';
+      label.textContent=item.name;
+      button.appendChild(label);
+
+      const progress = document.createElement('div');
+      progress.className='progress';
+      button.appendChild(progress);
+
+      const keyDiv = document.createElement('div');
+      keyDiv.className = 'key-indicator';
+      Object.assign(keyDiv.style, {
+        position: 'absolute', top: '4px', left: '4px',
+        fontSize: '0.7rem', fontWeight: 'bold', pointerEvents: 'none'
+      });
+      keyDiv.textContent = item.key || '';
+      button.appendChild(keyDiv);
+
+      activeAudio.set(item.id,{audio, progressInterval:null, key:item.key, name:item.name, button, keyDiv});
+
+      button.addEventListener('contextmenu', e=>{
+        if(editMode){ e.preventDefault(); openEditModal(button,item.id); }
+      });
+      button.addEventListener('click', e=>{
+        if(!editMode) playAudio(item.id);
+      });
+      soundboard.appendChild(button);
+    });
+    enableDragAndDrop();
+  };
+  reader.readAsText(file);
+});
+</script>
+
+<!-- SCRIPT 5: Disable focus ring -->
+<script>
+document.addEventListener('DOMContentLoaded', ()=>{
+  document.querySelectorAll('button').forEach(btn=>{
+    btn.setAttribute('tabindex','-1');
+    btn.addEventListener('mousedown',e=>e.preventDefault());
+  });
+});
+</script>
+
+</body>
+</html>
